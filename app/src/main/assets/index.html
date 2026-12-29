@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ইমেজে তারিখ ও সময় বসান</title>
+<style>
+  :root { --bg:#f3f5f7; --card:#fff; --ink:#1d2733; --muted:#5d6b7a; --accent:#0a6e8a; --line:#d5dbe1; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12171c; --card:#1b232b; --ink:#e8edf2; --muted:#9aa8b5; --accent:#4fb6d3; --line:#2c3844; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:"Segoe UI","Noto Sans Bengali",Tahoma,Arial,sans-serif; line-height:1.5; }
+  main { max-width:1100px; margin:0 auto; padding:16px; }
+  h1 { font-size:1.3rem; margin:0 0 4px; }
+  p.sub { margin:0 0 14px; color:var(--muted); font-size:.92rem; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:12px; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+  .row + .row { margin-top:10px; }
+  label { font-size:.88rem; color:var(--muted); display:flex; align-items:center; gap:6px; }
+  input[type=file] { max-width:100%; }
+  input[type=color] { width:38px; height:28px; padding:0; border:1px solid var(--line); border-radius:4px; background:none; }
+  input[type=range] { width:120px; }
+  button { font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button:focus-visible, input:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  #stage { overflow:auto; text-align:center; }
+  canvas { max-width:100%; height:auto; touch-action:none; cursor:crosshair; border:1px solid var(--line); border-radius:6px; display:none; }
+  #hint { color:var(--muted); font-size:.85rem; margin:8px 0 0; }
+  select { font:inherit; padding:3px 6px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--ink); }
+  #stamp { font-variant-numeric:tabular-nums; font-weight:600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>ইমেজে তারিখ ও সময় আপডেট</h1>
+  <p class="sub">ছবি আপলোড করলেই প্রোগ্রাম নিজে ডান কোণার SIEMENS লোগো খুঁজে বের করবে, তার ঠিক উপরের পুরনো তারিখ-সময়ের লেখাটুকু মুছে এখনকার তারিখ ও সময় বসাবে। বাকি ছবি, ব্যাকগ্রাউন্ড একদম অপরিবর্তিত থাকবে।</p>
+
+  <div class="panel">
+    <div class="row">
+      <input type="file" id="file" accept="image/*">
+      <button id="detect" disabled>অটো জায়গা খুঁজুন</button>
+      <button id="refresh" disabled>এখনকার সময় দিয়ে আবার বসান</button>
+      <button id="download" class="primary" disabled>ডাউনলোড</button>
+    </div>
+    <div class="row">
+      <span id="status" style="color:var(--muted)"></span>
+    </div>
+    <div class="row">
+      <span>বসানো হবে: <span id="stamp">—</span></span>
+    </div>
+    <div class="row">
+      <label>ফরম্যাট <select id="fmt"><option value="auto">অটো</option><option value="us">10/15/2026 4:00:31 PM</option><option value="dmy">15-Oct-26 04:00:31 PM</option></select></label>
+      <label>লেখার রং <input type="color" id="textColor" value="#2b2b2b"></label>
+      <label>ঢাকার রং (ব্যাকগ্রাউন্ড) <input type="color" id="bgColor" value="#e6e6e6"></label>
+      <label><input type="checkbox" id="autoBg" checked> রং অটো নিন</label>
+      <label>আকার <input type="range" id="scale" min="60" max="140" value="100"></label>
+      <label>বাঁকা <input type="range" id="angle" min="-5" max="5" step="0.1" value="0"></label>
+    </div>
+  </div>
+
+  <div class="panel" id="stage">
+    <p id="empty" style="color:var(--muted);margin:24px 0">এখনো কোনো ছবি আপলোড করা হয়নি।</p>
+    <canvas id="canvas"></canvas>
+    <p id="hint" hidden>অটো জায়গা ঠিক না হলে ছবির উপর পুরনো তারিখ-সময়ের লেখার চারপাশে টেনে বক্স আঁকতে পারেন।</p>
+  </div>
+</main>
+
+<script>
+(function () {
+// ---- Detection: find the teal SIEMENS wordmark, then the date/time text band above it ----
+function findStamp(d, W, H) {
+  // d: RGBA array (already scaled so that W is about 1600), returns {found, box:{x,y,w,h} px, align, bold, bandH, layout, info}
+  const lum = (x, y) => { const i = (y * W + x) * 4; return 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; };
+  const x0r = Math.floor(W * 0.55), y1r = Math.floor(H * 0.45);
+  const rw = W - x0r, rh = y1r;
+  const m = new Uint8Array(rw * rh);
+  for (let y = 0; y < rh; y++) for (let x = 0; x < rw; x++) {
+    const i = (y * W + x + x0r) * 4, r = d[i], g = d[i + 1], b = d[i + 2];
+    if (g - r > 40 && Math.abs(g - b) < 35 && g > 110) m[y * rw + x] = 1;
+  }
+  // dilate (dx<=7, dy<=2)
+  const h1 = new Uint8Array(rw * rh), dm = new Uint8Array(rw * rh);
+  for (let y = 0; y < rh; y++) for (let x = 0; x < rw; x++) if (m[y * rw + x]) {
+    for (let k = Math.max(0, x - 7); k <= Math.min(rw - 1, x + 7); k++) h1[y * rw + k] = 1;
+  }
+  for (let y = 0; y < rh; y++) for (let x = 0; x < rw; x++) if (h1[y * rw + x]) {
+    for (let k = Math.max(0, y - 2); k <= Math.min(rh - 1, y + 2); k++) dm[k * rw + x] = 1;
+  }
+  const seen = new Uint8Array(rw * rh); let best = null;
+  const stack = [];
+  for (let s = 0; s < rw * rh; s++) {
+    if (!dm[s] || seen[s]) continue;
+    let cnt = 0, minx = 1e9, miny = 1e9, maxx = -1, maxy = -1;
+    stack.length = 0; stack.push(s); seen[s] = 1;
+    while (stack.length) {
+      const p = stack.pop(), px = p % rw, py = (p / rw) | 0;
+      if (m[p]) { cnt++; if (px < minx) minx = px; if (px > maxx) maxx = px; if (py < miny) miny = py; if (py > maxy) maxy = py; }
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = px + dx, ny = py + dy;
+        if (nx < 0 || ny < 0 || nx >= rw || ny >= rh) continue;
+        const q = ny * rw + nx;
+        if (dm[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
+      }
+    }
+    const w = maxx - minx + 1, h = maxy - miny + 1;
+    if (cnt < 250 || w < 50 || w > 170 || h < 8) continue;
+    const asp = w / h;
+    if (asp < 3.6 || asp > 6.8) continue;
+    if (minx + x0r < W * 0.7) continue;
+    if (!best || cnt > best.cnt) best = { cnt, x: minx + x0r, y: miny, w, h };
+  }
+  if (!best) return { found: false };
+  const sx = best.x, sy = best.y, sw = best.w;
+  const xa = Math.max(0, sx - 4), xb = Math.min(W - 1, sx + sw + 22);
+  const med = (arr) => { arr.sort((a, b) => a - b); return arr[arr.length >> 1]; };
+  const rowMed = (y) => { const a = []; for (let x = xa; x <= xb; x++) a.push(lum(x, y)); a.sort((p, q) => p - q); return a[Math.floor(a.length * 0.85)]; };
+  const bgs = []; for (let r = 2; r <= 8; r++) bgs.push(rowMed(sy - r));
+  const bg = med(bgs);
+  // panel top edge (bezel) going upward
+  let top = Math.round(0.9 * sw);
+  for (let r = 3; r < 0.9 * sw; r++) {
+    if (sy - r - 1 < 0) { top = r; break; }
+    if (rowMed(sy - r) < 0.5 * bg && rowMed(sy - r - 1) < 0.5 * bg) { top = r; break; }
+  }
+  const layoutA = top > 0.46 * sw;
+  const c = (layoutA ? 0.50 : 0.215) * sw;
+  const lo = Math.max(1, Math.round(c - 0.14 * sw)), hi = Math.min(top - 1, Math.round(c + 0.14 * sw));
+  const dark = (y) => { let n = 0; for (let x = xa; x <= xb; x++) if (lum(x, y) < 0.6 * bg) n++; return n; };
+  // collect candidate runs
+  const rows = [];
+  for (let r = hi; r >= lo; r--) rows.push({ r, n: dark(sy - r) });
+  const runs = []; let cur = null;
+  for (const o of rows) {
+    if (o.n >= 5) { if (cur && cur.last - o.r <= 1 + 0) { cur.last = o.r; } else { cur = { first: o.r, last: o.r }; runs.push(cur); } }
+  }
+  // note: rows iterate from hi (further up) down to lo; first>=last in distance terms
+  let bandTop, bandBot; // distances above sy
+  let pick = null, bd = 1e9;
+  for (const rn of runs) {
+    const len = rn.first - rn.last + 1; if (len < 4) continue;
+    const ctr = (rn.first + rn.last) / 2, dd = Math.abs(ctr - c);
+    if (dd < bd) { bd = dd; pick = rn; }
+  }
+  if (pick) { bandTop = pick.first; bandBot = pick.last; } else { bandTop = Math.round(c + 0.07 * sw); bandBot = Math.round(c - 0.07 * sw); }
+  const yTop = sy - bandTop, yBot = sy - bandBot; // pixel rows of the text band
+  const bandH = yBot - yTop + 1;
+  // horizontal extent of ink
+  const bgB = bg;
+  // panel right edge: first column (going right from sx) whose band median is bezel-dark
+  let right = xb;
+  const edgeRows = [yTop - 3, yTop - 2, yTop - 1, yBot + 1, yBot + 2].filter((y) => y >= 0);
+  const edgeAt = (x) => { const a = edgeRows.map((y) => lum(x, y)).sort((p, q) => p - q); return a[Math.floor(a.length * 0.8)]; };
+  for (let x = sx + sw; x < Math.min(W - 1, sx + sw * 1.9); x++) {
+    if (edgeAt(x) < 0.5 * bgB) { right = x - 1; break; }
+    right = x;
+  }
+  const left = Math.max(0, layoutA ? sx - Math.round(0.1 * sw) : sx - 2);
+  let minx = 1e9, maxx = -1, bl = null, br = null;
+  for (let x = left; x <= right; x++) {
+    let n = 0; for (let y = yTop; y <= yBot; y++) if (lum(x, y) < 0.6 * bgB) n++;
+    if (n === 0) continue;
+    if (n > 0.85 * bandH) { if (bl === null) bl = x; br = x; continue; } // vertical cell border
+    if (x < minx) minx = x; if (x > maxx) maxx = x;
+  }
+  if (maxx < 0) { minx = sx; maxx = Math.min(right, sx + sw); }
+  const padY = Math.max(1, Math.round(bandH * 0.25));
+  let bx0, bx1;
+  if (layoutA) {
+    bx1 = right;
+    bx0 = Math.max(left, minx - Math.round((maxx - minx) * 0.2));
+  } else {
+    const pad = Math.round((maxx - minx) * 0.12);
+    bx0 = Math.max(left, minx - pad); bx1 = Math.min(right, maxx + pad);
+    if (bl !== null && bl < minx) bx0 = Math.max(bx0, bl + 2);
+    if (br !== null && br > maxx) bx1 = Math.min(bx1, br - 2);
+  }
+  const box = { x: bx0, y: yTop - padY, w: bx1 - bx0 + 1, h: bandH + 2 * padY };
+  return { found: true, box, layout: layoutA ? 'A' : 'B', align: layoutA ? 'right' : (maxx >= right - 3 ? 'left' : 'center'), textX: minx, bandH, inkW: maxx - minx + 1, siemens: { x: sx, y: sy, w: sw }, top };
+}
+
+
+  const $ = (id) => document.getElementById(id);
+  const fileInput = $('file'), canvas = $('canvas'), ctx = canvas.getContext('2d');
+  const refreshBtn = $('refresh'), downloadBtn = $('download'), detectBtn = $('detect'), statusEl = $('status');
+  const textColor = $('textColor'), bgColor = $('bgColor'), autoBg = $('autoBg');
+  const scaleEl = $('scale'), angleEl = $('angle'), fmtEl = $('fmt');
+
+  // fallback position (fractions of the photo) used only if the SIEMENS logo is not found
+  const DEFAULT_BOX = { x: 1290 / 1600, y: 255 / 1200, w: 120 / 1600, h: 12 / 1200 };
+  const DEFAULT_META = { align: 'right', bandH: 7 / 1200, bold: true };
+
+  let img = null, fileName = 'image', stampText = '';
+  let box = Object.assign({}, DEFAULT_BOX), meta = Object.assign({}, DEFAULT_META);
+  let autoFmt = 'us';
+
+  function formatNow() {
+    const d = new Date();
+    let h = d.getHours();
+    const ap = h >= 12 ? 'PM' : 'AM';
+    h = h % 12 || 12;
+    const p = (n) => String(n).padStart(2, '0');
+    let f = fmtEl.value === 'auto' ? autoFmt : fmtEl.value;
+    if (f === 'dmy') {
+      const mon = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()];
+      return p(d.getDate()) + '-' + mon + '-' + p(d.getFullYear() % 100) + ' ' + p(h) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + ' ' + ap;
+    }
+    return (d.getMonth() + 1) + '/' + d.getDate() + '/' + d.getFullYear() + ' ' + h + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + ' ' + ap;
+  }
+
+  function px() {
+    return {
+      x: Math.round(box.x * canvas.width), y: Math.round(box.y * canvas.height),
+      w: Math.max(4, Math.round(box.w * canvas.width)), h: Math.max(4, Math.round(box.h * canvas.height))
+    };
+  }
+  const toHex = (r, g, b) => '#' + [r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+
+  // Background = median colour of the lighter half of the box; text colour = mean of the darkest 6 %
+  function sampleColors(b) {
+    ctx.drawImage(img, 0, 0);
+    const x = Math.max(0, b.x), y = Math.max(0, b.y);
+    const w = Math.min(b.w, canvas.width - x), h = Math.min(b.h, canvas.height - y);
+    if (w <= 0 || h <= 0) return { bg: '#c8c8c8', fg: '#1a1a1a' };
+    const d = ctx.getImageData(x, y, w, h).data, px_ = [];
+    for (let i = 0; i < d.length; i += 4) px_.push([d[i], d[i + 1], d[i + 2], 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]]);
+    px_.sort((a, c) => a[3] - c[3]);
+    const n = px_.length, light = px_.slice(n >> 1), dk = px_.slice(0, Math.max(1, Math.round(n * 0.06)));
+    const med = (a, k) => { const v = a.map((p) => p[k]).sort((m, q) => m - q); return v[v.length >> 1]; };
+    const mean = (a, k) => a.reduce((s, p) => s + p[k], 0) / a.length;
+    return { bg: toHex(med(light, 0), med(light, 1), med(light, 2)), fg: toHex(mean(dk, 0), mean(dk, 1), mean(dk, 2)) };
+  }
+
+  function render() {
+    if (!img) return;
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const b = px();
+    if (autoBg.checked) { const c = sampleColors(b); bgColor.value = c.bg; textColor.value = c.fg; }
+    ctx.drawImage(img, 0, 0);
+
+    ctx.save();
+    ctx.translate(b.x + b.w / 2, b.y + b.h / 2);
+    ctx.rotate((parseFloat(angleEl.value) * Math.PI) / 180);
+    ctx.beginPath(); ctx.rect(-b.w / 2, -b.h / 2, b.w, b.h); ctx.clip();
+    ctx.fillStyle = bgColor.value;
+    ctx.fillRect(-b.w / 2, -b.h / 2, b.w, b.h);
+
+    const bandPx = Math.max(4, meta.bandH * canvas.height);
+    let size = (bandPx / 0.68) * (scaleEl.value / 100);
+    const fam = '"Times New Roman", Times, "Liberation Serif", serif';
+    const wt = meta.bold ? 'bold ' : '';
+    ctx.font = wt + size + 'px ' + fam;
+    const maxW = b.w - 4;
+    const wTxt = ctx.measureText(stampText).width;
+    if (meta.align !== 'left' && wTxt > maxW) { size *= maxW / wTxt; ctx.font = wt + size + 'px ' + fam; }
+    ctx.fillStyle = textColor.value;
+    ctx.textBaseline = 'middle';
+    let tx = 0;
+    if (meta.align === 'right') { ctx.textAlign = 'right'; tx = b.w / 2 - 2; }
+    else if (meta.align === 'left') { ctx.textAlign = 'left'; tx = -b.w / 2 + 2; }
+    else { ctx.textAlign = 'center'; tx = 0; }
+    ctx.fillText(stampText, tx, 1);
+    ctx.restore();
+  }
+
+  function setStamp() {
+    stampText = formatNow();
+    $('stamp').textContent = stampText;
+  }
+
+  // Scan the photo: SIEMENS logo -> the date/time text above it
+  function detect() {
+    if (!img) return;
+    statusEl.textContent = 'ছবি স্ক্যান করা হচ্ছে…';
+    setTimeout(() => {
+      try {
+        const sw = Math.min(img.naturalWidth, 1600);
+        const sh = Math.round(img.naturalHeight * sw / img.naturalWidth);
+        const off = document.createElement('canvas');
+        off.width = sw; off.height = sh;
+        const octx = off.getContext('2d', { willReadFrequently: true });
+        octx.drawImage(img, 0, 0, sw, sh);
+        const r = findStamp(octx.getImageData(0, 0, sw, sh).data, sw, sh);
+        if (r.found) {
+          box = { x: r.box.x / sw, y: r.box.y / sh, w: r.box.w / sw, h: r.box.h / sh };
+          meta = { align: r.align, bandH: r.bandH / sh, bold: r.layout === 'A' };
+          autoFmt = (r.layout === 'B' && r.align === 'left') ? 'dmy' : 'us';
+          statusEl.textContent = 'SIEMENS লোগো পাওয়া গেছে, তারিখ-সময়ের জায়গা ঠিক হয়েছে।';
+        } else {
+          box = Object.assign({}, DEFAULT_BOX); meta = Object.assign({}, DEFAULT_META);
+          statusEl.textContent = 'SIEMENS লোগো নিশ্চিত হয়নি। ডিফল্ট জায়গা বসানো হয়েছে, দরকার হলে ছবির উপর টেনে বক্স আঁকুন।';
+        }
+      } catch (err) {
+        statusEl.textContent = 'স্ক্যান করা যায়নি। টেনে বক্স আঁকুন।';
+      }
+      setStamp();
+      render();
+    }, 30);
+  }
+
+  fileInput.addEventListener('change', () => {
+    const f = fileInput.files[0];
+    if (!f) return;
+    fileName = f.name.replace(/\.[^.]+$/, '');
+    const url = URL.createObjectURL(f);
+    const im = new Image();
+    im.onload = () => {
+      img = im;
+      URL.revokeObjectURL(url);
+      setStamp();
+      box = Object.assign({}, DEFAULT_BOX); meta = Object.assign({}, DEFAULT_META);
+      canvas.style.display = 'inline-block';
+      $('empty').hidden = true;
+      $('hint').hidden = false;
+      refreshBtn.disabled = downloadBtn.disabled = detectBtn.disabled = false;
+      render();
+      detect();
+    };
+    im.onerror = () => alert('ছবিটি খোলা যায়নি। অন্য একটি ছবি চেষ্টা করুন।');
+    im.src = url;
+  });
+
+  detectBtn.addEventListener('click', () => { autoBg.checked = true; detect(); });
+  refreshBtn.addEventListener('click', () => { setStamp(); render(); });
+  fmtEl.addEventListener('change', () => { setStamp(); render(); });
+  [textColor, bgColor, scaleEl, angleEl].forEach((el) => el.addEventListener('input', () => {
+    if (el === bgColor || el === textColor) autoBg.checked = false;
+    render();
+  }));
+  autoBg.addEventListener('change', render);
+
+  // Manual override: drag a box over the old timestamp
+  let start = null;
+  function pos(e) {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1),
+      y: Math.min(Math.max((e.clientY - r.top) / r.height, 0), 1)
+    };
+  }
+  canvas.addEventListener('pointerdown', (e) => { start = pos(e); canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!start) return;
+    const p = pos(e);
+    box = { x: Math.min(start.x, p.x), y: Math.min(start.y, p.y), w: Math.abs(p.x - start.x), h: Math.abs(p.y - start.y) };
+    meta = { align: 'center', bandH: box.h / 1.5, bold: false };
+    statusEl.textContent = 'হাতে বক্স আঁকা হয়েছে';
+    render();
+  });
+  canvas.addEventListener('pointerup', () => { start = null; });
+
+  downloadBtn.addEventListener('click', () => {
+    const outName = fileName + '-updated.jpg';
+    if (window.AndroidBridge && typeof window.AndroidBridge.saveImage === 'function') {
+      try {
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
+        window.AndroidBridge.saveImage(dataUrl, outName);
+      } catch (err) {
+        alert('ছবি সেভ করা যায়নি: ' + err.message);
+      }
+      return;
+    }
+    canvas.toBlob((blob) => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = outName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }, 'image/jpeg', 0.95);
+  });
+})();
+</script>
+</body>
+</html>
