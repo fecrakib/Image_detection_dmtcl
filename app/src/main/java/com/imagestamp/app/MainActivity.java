@@ -137,7 +137,7 @@ public class MainActivity extends Activity {
 
             String safeName = rawFileName == null || rawFileName.trim().isEmpty()
                     ? "image-updated.jpg"
-                    : rawFileName.replaceAll("[\\/:*?"<>|]", "_");
+                    : rawFileName.replaceAll("[\\\\/:*?\"<>|]", "_");
             if (!safeName.toLowerCase().endsWith(".jpg") && !safeName.toLowerCase().endsWith(".jpeg")) {
                 safeName = safeName + ".jpg";
             }
